@@ -10,3 +10,4 @@ They provide executable examples of the concepts introduced in class and complem
 | Lab | Notebook |
 |---|---|
 | Flow matching and diffusion on 2-D toy data | [Open in Colab](https://colab.research.google.com/github/imatge-upc/arap/blob/main/notebooks/flow_diffusion/flow_diffusion_student.ipynb) |
+| Flow matching on images (MNIST) and a real text-to-image model | [Open in Colab](https://colab.research.google.com/github/imatge-upc/arap/blob/main/notebooks/flow_images/flow_images_student.ipynb) |
