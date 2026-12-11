@@ -1,0 +1,265 @@
+"""Helpers for the TTS lab (ARAP, UPC): the XTTS v2 policy, the Whisper judge, audio playback and downloads.
+
+What you are asked to understand is in the notebook; this file only holds the plumbing (loading models, turning
+audio tokens into a waveform, transcribing). Read it if you are curious: it is short.
+
+Notation as in the lecture: x = the input (text and voice), s = a sampled sequence of audio tokens,
+log p_θ(s | x) = the sum over tokens of the log-probabilities of the language model (the policy)."""
+import os, sys, urllib.request
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+os.environ.setdefault("COQUI_TOS_AGREED", "1")      # XTTS v2 weights: Coqui Public Model License (non-commercial use)
+PUBLIC = "https://raw.githubusercontent.com/imatge-upc/arap/main/notebooks/tts_lab_test/"
+SR = 24000                                         # XTTS output sample rate
+
+
+def download(fname):
+    "A file of the course repository (reference voices, fallback results), downloaded once."
+    if not os.path.exists(fname):
+        print("downloading", fname)
+        urllib.request.urlretrieve(PUBLIC + fname, fname)
+    return fname
+
+
+def play(wav, sr=SR, label=None):
+    "An audio player in the notebook."
+    from IPython.display import Audio, display
+    if label:
+        print(label)
+    display(Audio(np.asarray(wav, dtype=np.float32), rate=sr))
+
+
+# ---- the policy: XTTS v2 -------------------------------------------------------------------------------------------
+class XTTSPolicy:
+    """XTTS v2 seen as a policy: a GPT that samples audio tokens (about 21.5 per second, one codebook of 1,024 entries)
+    given the text and a voice; a HiFi-GAN turns the GPT's hidden states into a 24 kHz waveform."""
+
+    def __init__(self, reference_wav, device="cuda"):
+        from TTS.api import TTS
+        self.device = device
+        self.model = TTS("tts_models/multilingual/multi-dataset/xtts_v2").to(device).synthesizer.tts_model
+        self.gpt = self.model.gpt
+        with torch.no_grad():
+            self.cond, self.speaker = self.model.get_conditioning_latents(audio_path=[reference_wav])
+        self.initial = None
+
+    def text_ids(self, text):
+        "Text tokens, exactly as XTTS prepares them (lower case, English)."
+        return torch.IntTensor(self.model.tokenizer.encode(text.strip().lower(), lang="en")).unsqueeze(0).to(self.device)
+
+    @torch.no_grad()
+    def sample(self, text, n, temperature=1.0):
+        """n sequences of audio tokens sampled from the current policy (plain sampling: no top-k, no top-p, no repetition
+        penalty, so that the samples really come from p_θ). Returns a list of 1-D tensors (without the stop token)."""
+        out = self.gpt.generate(self.cond, self.text_ids(text), num_return_sequences=n, do_sample=True,
+                                temperature=temperature, top_k=0, top_p=1.0, repetition_penalty=1.0,
+                                output_attentions=False)
+        stop, seqs = self.gpt.stop_audio_token, []
+        for row in out.tolist():
+            seqs.append(torch.tensor(row[:row.index(stop)] if stop in row else row, device=self.device))
+        return seqs
+
+    def logprob(self, text, tokens):
+        """log p_θ(tokens, stop | text, voice): one forward pass of the GPT on the whole sequence ("teacher forcing"),
+        along the same path that generation uses. Differentiable with respect to the trainable parameters."""
+        g = self.gpt
+        t = F.pad(F.pad(self.text_ids(text), (0, 1), value=g.stop_text_token), (1, 0), value=g.start_text_token)
+        prefix = torch.cat([self.cond, g.text_embedding(t) + g.text_pos_embedding(t)], dim=1)   # voice + text
+        inp = torch.cat([torch.tensor([g.start_audio_token], device=self.device), tokens])[None]
+        target = torch.cat([tokens, torch.tensor([g.stop_audio_token], device=self.device)])[None]
+        emb = g.mel_embedding(inp) + g.mel_pos_embedding(inp)
+        h = g.gpt(inputs_embeds=torch.cat([prefix, emb], dim=1), return_dict=True).last_hidden_state
+        logits = g.mel_head(g.final_norm(h[:, prefix.shape[1]:])).float()
+        return F.log_softmax(logits, dim=-1).gather(-1, target[..., None]).sum()
+
+    @torch.no_grad()
+    def set_voice(self, wav_path):
+        "Clone another voice: recompute the speaker conditioning from a reference recording."
+        self.cond, self.speaker = self.model.get_conditioning_latents(audio_path=[wav_path])
+
+    @torch.no_grad()
+    def say(self, text, language="en", temperature=0.75, top_k=50, top_p=0.85, repetition_penalty=5.0):
+        """Synthesise text with XTTS's usual sampling options (its defaults shown). Returns the waveform (24 kHz)."""
+        out = self.model.inference(text, language, self.cond, self.speaker, temperature=temperature, top_k=top_k,
+                                   top_p=top_p, repetition_penalty=repetition_penalty)
+        return np.asarray(out["wav"], dtype=np.float32)
+
+    @torch.no_grad()
+    def generator_logprob(self, text):
+        """One sample and its log-probability as the generator itself computed it while sampling (for checking)."""
+        out = self.gpt.generate(self.cond, self.text_ids(text), do_sample=True, temperature=1.0, top_k=0, top_p=1.0,
+                                repetition_penalty=1.0, output_scores=True, return_dict_in_generate=True)
+        seq, scores = out[0][0], out[1].scores
+        chosen = seq[-len(scores):]
+        lp = sum(F.log_softmax(s[0].float(), -1)[c].item() for s, c in zip(scores, chosen))
+        tokens = chosen[:-1] if chosen[-1] == self.gpt.stop_audio_token else chosen
+        return tokens, lp
+
+    @torch.no_grad()
+    def to_audio(self, text, tokens):
+        "The waveform of a token sequence: GPT hidden states for these tokens → HiFi-GAN decoder (as XTTS does)."
+        ids = self.text_ids(text)
+        codes = tokens[None]
+        latents = self.gpt(ids, torch.tensor([ids.shape[-1]], device=self.device), codes,
+                           torch.tensor([codes.shape[-1] * self.gpt.code_stride_len], device=self.device),
+                           cond_latents=self.cond, return_attentions=False, return_latent=True)
+        return self.model.hifigan_decoder(latents, g=self.speaker).cpu().squeeze().numpy()
+
+    def trainable(self, last_blocks=4):
+        """Freeze the GPT except its last blocks, final norm and output head; return those parameters. Keeps a copy of
+        their initial values (see reset)."""
+        for p in self.gpt.parameters():
+            p.requires_grad_(False)
+        params = [p for blk in self.gpt.gpt.h[-last_blocks:] for p in blk.parameters()]
+        params += list(self.gpt.final_norm.parameters()) + list(self.gpt.mel_head.parameters())
+        for p in params:
+            p.requires_grad_(True)
+        self.initial = [p.detach().clone() for p in params]
+        self.params = params
+        return params
+
+    @torch.no_grad()
+    def reset(self):
+        "Back to the pre-trained model (undo the training)."
+        for p, p0 in zip(self.params, self.initial):
+            p.copy_(p0)
+
+
+# ---- the judge: Whisper ---------------------------------------------------------------------------------------------
+class Whisper:
+    """Speech recognition (Whisper large-v3-turbo) and WER after Whisper's own text normalisation (numbers, punctuation,
+    case), as in POE."""
+
+    def __init__(self, device="cuda"):
+        import warnings
+        from transformers import pipeline, logging
+        logging.set_verbosity_error()                      # deprecation notices of the ASR pipeline: not for us
+        warnings.filterwarnings("ignore", module="transformers")
+        self.asr = pipeline("automatic-speech-recognition", model="openai/whisper-large-v3-turbo",
+                            torch_dtype=torch.float16, device=device)
+        self.norm = self.asr.tokenizer.normalize
+
+    def transcribe(self, wav, sr=SR):
+        import librosa
+        x = librosa.resample(np.asarray(wav, dtype=np.float32), orig_sr=sr, target_sr=16000)
+        return self.asr({"raw": x, "sampling_rate": 16000})["text"].strip()
+
+    def wer(self, wav, text, sr=SR):
+        import jiwer
+        hyp = self.transcribe(wav, sr)
+        return jiwer.wer(self.norm(text), self.norm(hyp)), hyp
+
+
+# ---- audio in and out ------------------------------------------------------------------------------------------------
+def load(path, sr=SR):
+    "A recording as a float waveform at sample rate sr (mono)."
+    import librosa
+    y, _ = librosa.load(path, sr=sr, mono=True)
+    return y.astype(np.float32)
+
+
+def save(path, wav, sr=SR):
+    import soundfile as sf
+    sf.write(path, np.asarray(wav, dtype=np.float32), sr)
+
+
+_RECORD_JS = """
+async function recordAudio(seconds) {
+  const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+  const rec = new MediaRecorder(stream); const chunks = [];
+  rec.ondataavailable = e => chunks.push(e.data);
+  rec.start(); await new Promise(r => setTimeout(r, seconds * 1000)); rec.stop();
+  await new Promise(r => rec.onstop = r);
+  stream.getTracks().forEach(t => t.stop());
+  const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
+  let s = ""; for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+}
+"""
+
+
+def record(path="my_voice.wav", seconds=10):
+    """Record from the browser's microphone (Colab only). The recording stays in your Colab session."""
+    import base64, subprocess
+    from google.colab import output
+    from IPython.display import Javascript, display
+    display(Javascript(_RECORD_JS))
+    print(f"Recording {seconds} s: speak now (read any text aloud, in a normal voice)...")
+    data = base64.b64decode(output.eval_js(f"recordAudio({seconds})"))
+    open("_rec.webm", "wb").write(data)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", "_rec.webm", "-ac", "1", "-ar", str(SR), path], check=True)
+    print("saved", path)
+    return path
+
+
+def upload(path="my_voice.wav"):
+    "Upload a recording (wav, mp3, m4a...) from your computer (Colab only); it is converted to wav."
+    import subprocess
+    from google.colab import files
+    name = next(iter(files.upload()))
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", name, "-ac", "1", "-ar", str(SR), path], check=True)
+    return path
+
+
+# ---- codec tokens: Mimi ----------------------------------------------------------------------------------------------
+class Mimi:
+    """Mimi (Kyutai, 2024), the neural codec of the lecture ("Tokens designed for language models"): 24 kHz audio →
+    12.5 frames per second, up to 32 codebooks of 2,048 entries per frame. Codebook 1 is semantic (distilled from WavLM),
+    codebooks 2–32 are acoustic, a residual vector quantiser."""
+
+    def __init__(self, device="cuda"):
+        from transformers import MimiModel, AutoFeatureExtractor
+        self.fe = AutoFeatureExtractor.from_pretrained("kyutai/mimi")
+        self.model = MimiModel.from_pretrained("kyutai/mimi").to(device).eval()
+        self.device, self.sr = device, self.fe.sampling_rate
+
+    def _inputs(self, wav):
+        return self.fe(raw_audio=wav, sampling_rate=self.sr, return_tensors="pt")["input_values"].to(self.device)
+
+    @torch.no_grad()
+    def encode(self, wav, n_codebooks=32):
+        "Codes [n_codebooks, frames] for a 24 kHz waveform."
+        return self.model.encode(self._inputs(wav), num_quantizers=n_codebooks).audio_codes[0]
+
+    @torch.no_grad()
+    def decode(self, codes):
+        "Waveform from codes [K, frames], using the first K codebooks only."
+        return self.model.decode(codes[None])[0][0, 0].cpu().numpy()
+
+    @torch.no_grad()
+    def acoustic_latent(self, wav):
+        """The continuous vector that the acoustic quantiser receives, one per frame: [frames, 256] (before quantisation).
+        Codebooks 2–32 quantise it residually."""
+        m = self.model
+        emb = m.encoder(self._inputs(wav))
+        emb = m.encoder_transformer(emb.transpose(1, 2))[0].transpose(1, 2)
+        aq = m.quantizer.acoustic_residual_vector_quantizer
+        z = aq.input_proj(m.downsample(emb))
+        return z[0].T
+
+    def acoustic_codebook(self, k):
+        "The k-th acoustic codebook (k = 0 for codebook 2 of Mimi): a [2048, 256] tensor of entries."
+        return self.model.quantizer.acoustic_residual_vector_quantizer.layers[k].codebook.embed
+
+
+# ---- speaker similarity: ECAPA ---------------------------------------------------------------------------------------
+class SpeakerSim:
+    """Speaker similarity: cosine between ECAPA-TDNN speaker embeddings (SpeechBrain, trained on VoxCeleb).
+    1 = same direction; for the voices tested while preparing the lab: same speaker ≈ 0.7, another woman ≈ 0.2."""
+
+    def __init__(self, device="cuda"):
+        from speechbrain.inference.speaker import EncoderClassifier
+        self.enc = EncoderClassifier.from_hparams(source="speechbrain/spkrec-ecapa-voxceleb", savedir="ecapa",
+                                                  run_opts={"device": "cuda:0" if device == "cuda" else device})
+
+    @torch.no_grad()
+    def embed(self, wav, sr=SR):
+        import librosa
+        x = librosa.resample(np.asarray(wav, dtype=np.float32), orig_sr=sr, target_sr=16000)
+        e = self.enc.encode_batch(torch.tensor(x)[None]).squeeze()
+        return F.normalize(e.float(), dim=-1)
+
+    def __call__(self, a, b, sr_a=SR, sr_b=SR):
+        return float(self.embed(a, sr_a) @ self.embed(b, sr_b))
