@@ -187,7 +187,16 @@ def record(path="my_voice.wav", seconds=10):
     from IPython.display import Javascript, display
     display(Javascript(_RECORD_JS))
     print(f"Recording {seconds} s: speak now (read any text aloud, in a normal voice)...")
-    data = base64.b64decode(output.eval_js(f"recordAudio({seconds})"))
+    try:
+        data = base64.b64decode(output.eval_js(f"recordAudio({seconds})"))
+    except Exception as e:
+        if "NotAllowed" in str(e) or "Permission" in str(e):
+            raise RuntimeError(
+                "The browser did not get access to the microphone. Allow it and run the cell again:\n"
+                "  - Chrome: icon at the left of the address bar → Site settings → Microphone: Allow, then reload;\n"
+                "  - macOS: System Settings → Privacy & Security → Microphone → enable your browser.\n"
+                'Or set MODE = "upload" (a recording from your computer) or MODE = "provided".') from None
+        raise
     open("_rec.webm", "wb").write(data)
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", "_rec.webm", "-ac", "1", "-ar", str(SR), path], check=True)
     print("saved", path)
