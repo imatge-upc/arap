@@ -31,6 +31,15 @@ def play(wav, sr=SR, label=None):
     display(Audio(np.asarray(wav, dtype=np.float32), rate=sr))
 
 
+def play_row(wavs, labels, sr=SR):
+    "Several audio players side by side, each with a label above it."
+    from IPython.display import Audio, HTML, display
+    cells = "".join(f'<td style="padding:4px 12px 4px 0; vertical-align:top"><div style="font:13px sans-serif">{lab}</div>'
+                    f'{Audio(np.asarray(w, dtype=np.float32), rate=sr)._repr_html_()}</td>'
+                    for w, lab in zip(wavs, labels))
+    display(HTML(f"<table><tr>{cells}</tr></table>"))
+
+
 # ---- the policy: XTTS v2 -------------------------------------------------------------------------------------------
 class XTTSPolicy:
     """XTTS v2 seen as a policy: a GPT that samples audio tokens (about 21.5 per second, one codebook of 1,024 entries)
