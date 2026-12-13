@@ -240,6 +240,35 @@ async function recordAudio(seconds) {
 """
 
 
+_ASK_JS = """
+async function askMicrophone() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    stream.getTracks().forEach(t => t.stop());
+    return "ok";
+  } catch (e) { return e.name; }
+}
+"""
+
+
+def ask_microphone():
+    """Ask the browser for the microphone, before recording. In Colab, a permission granted in a pop-up only takes effect
+    for cells run AFTER accepting it: run this cell, accept, then run the next cell (which records)."""
+    if "google.colab" not in sys.modules:
+        print("Not in Colab: no microphone here (use MODE = \"upload\" or \"provided\").")
+        return False
+    from google.colab import output
+    from IPython.display import Javascript, display
+    display(Javascript(_ASK_JS))
+    if output.eval_js("askMicrophone()") == "ok":
+        print("Microphone OK: run the next cell to record.")
+        return True
+    print("Accept the permission pop-up (\"This cell is requesting browser permissions → Microphone\"; if the browser asks "
+          "too, allow it), then run the NEXT cell to record. If no pop-up appeared: Chrome → icon left of the address bar "
+          "→ Site settings → Microphone: Allow; macOS → System Settings → Privacy & Security → Microphone → your browser.")
+    return False
+
+
 def record(path="my_voice.wav", seconds=10):
     """Record from the browser's microphone (Colab only). The recording stays in your Colab session."""
     import base64, subprocess
