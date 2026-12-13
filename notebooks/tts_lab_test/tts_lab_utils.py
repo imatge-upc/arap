@@ -205,8 +205,19 @@ async function recordAudio(seconds) {
   const box = document.createElement("div");
   box.style = "font: 16px sans-serif; padding: 8px 4px";
   document.body.appendChild(box);
-  box.textContent = "⏳ Waiting for microphone permission (allow it in the browser pop-up)…";
-  const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+  box.textContent = "⏳ Waiting for microphone permission (allow it in the Colab and/or browser pop-up)…";
+  // The first request can fail while a permission dialog is still open (Colab asks first, then the browser):
+  // keep asking every second, for up to a minute, instead of failing at once.
+  let stream = null;
+  for (let i = 0; i < 60 && stream === null; i++) {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    } catch (e) {
+      if (e.name !== "NotAllowedError" || i === 59) throw e;
+      box.textContent = "⏳ Allow the microphone (Colab and/or browser pop-up)… " + (59 - i) + " s";
+      await new Promise(r => setTimeout(r, 1000));
+    }
+  }
   const rec = new MediaRecorder(stream); const chunks = [];
   rec.ondataavailable = e => chunks.push(e.data);
   rec.start();
