@@ -202,8 +202,12 @@ def save(path, wav, sr=SR):
 
 _RECORD_JS = """
 async function recordAudio(seconds) {
+  const info = document.createElement("div");
+  info.style = "font: 15px sans-serif; padding: 6px 4px 0 4px";
+  info.textContent = "Read any text aloud, in a normal voice, for " + seconds + " s. Start when the red dot appears.";
   const box = document.createElement("div");
-  box.style = "font: 16px sans-serif; padding: 8px 4px";
+  box.style = "font: 16px sans-serif; padding: 4px 4px 8px 4px";
+  document.body.appendChild(info);
   document.body.appendChild(box);
   box.textContent = "⏳ Waiting for microphone permission (allow it in the Colab and/or browser pop-up)…";
   // The first request can fail while a permission dialog is still open (Colab asks first, then the browser):
@@ -242,8 +246,6 @@ def record(path="my_voice.wav", seconds=10):
     from google.colab import output
     from IPython.display import Javascript, display
     display(Javascript(_RECORD_JS))
-    print(f"Allow the microphone if the browser asks. Start speaking when the red dot appears ({seconds} s; read any text "
-          "aloud, in a normal voice).")
     try:
         data = base64.b64decode(output.eval_js(f"recordAudio({seconds})"))
     except Exception as e:
