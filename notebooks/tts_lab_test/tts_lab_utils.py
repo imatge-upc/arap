@@ -173,12 +173,16 @@ def show(wav, sr=SR, title=None):
     plt.tight_layout(); plt.show()
 
 
-def show_mels(wavs, sr=SR):
-    "Mel spectrograms of several waveforms, one above the other: {label: waveform}."
+def show_mels(wavs, sr=SR, seconds=None, top_db=60):
+    """Mel spectrograms of several waveforms, one above the other: {label: waveform}. seconds: only the first seconds
+    (zoom); top_db: dynamic range shown (smaller = more contrast)."""
     import matplotlib.pyplot as plt
-    fig, axs = plt.subplots(len(wavs), 1, figsize=(9, 1.6 * len(wavs)), sharex=True)
+    fig, axs = plt.subplots(len(wavs), 1, figsize=(9, 1.9 * len(wavs)), sharex=True)
     for ax, (label, w) in zip(np.atleast_1d(axs), wavs.items()):
-        ax.imshow(logmel(w, sr), origin="lower", aspect="auto", cmap="magma", extent=(0, len(w) / sr, 0, 80))
+        w = np.asarray(w)[: int(seconds * sr)] if seconds else np.asarray(w)
+        m = logmel(w, sr)
+        m = np.maximum(m, m.max() - top_db)
+        ax.imshow(m, origin="lower", aspect="auto", cmap="magma", extent=(0, len(w) / sr, 0, 80))
         ax.set_ylabel("mel"); ax.set_title(label, fontsize=10, loc="left")
     np.atleast_1d(axs)[-1].set_xlabel("time (s)")
     plt.tight_layout(); plt.show()
