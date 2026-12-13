@@ -312,18 +312,18 @@ class Mimi:
         return m.downsample(emb)[0].T
 
     @torch.no_grad()
-    def acoustic_latent(self, wav):
-        """The vector the acoustic quantiser receives, one per frame: the encoder output projected to [frames, 256].
-        Codebooks 2–32 quantise it residually."""
+    def acoustic_latent(self, h):
+        """The vector the acoustic quantiser receives, one per frame: the encoder output h [frames, 512] projected to
+        [frames, 256]. Codebooks 2–32 quantise it residually."""
         aq = self.model.quantizer.acoustic_residual_vector_quantizer
-        return aq.input_proj(self.encoder_output(wav).T[None])[0].T
+        return aq.input_proj(h.T[None])[0].T
 
     @torch.no_grad()
-    def semantic_latent(self, wav):
-        """The vector the semantic quantiser receives: the same encoder output, projected with another matrix to
+    def semantic_latent(self, h):
+        """The vector the semantic quantiser receives: the same encoder output h, projected with another matrix to
         [frames, 256]. Codebook 1 quantises it in one step."""
         sq = self.model.quantizer.semantic_residual_vector_quantizer
-        return sq.input_proj(self.encoder_output(wav).T[None])[0].T
+        return sq.input_proj(h.T[None])[0].T
 
     def acoustic_codebook(self, k):
         "The k-th acoustic codebook (k = 0 for codebook 2 of Mimi): a [2048, 256] tensor of entries."
