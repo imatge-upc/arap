@@ -210,10 +210,11 @@ def save(path, wav, sr=SR):
 
 
 _RECORD_JS = """
-async function recordAudio(seconds) {
+async function recordAudio(seconds, text) {
   const info = document.createElement("div");
-  info.style = "font: 15px sans-serif; padding: 6px 4px 0 4px";
-  info.textContent = "Read any text aloud, in a normal voice, for " + seconds + " s. Start when the red dot appears.";
+  info.style = "font: 15px sans-serif; padding: 6px 4px 0 4px; max-width: 46em";
+  info.innerHTML = "Read this text aloud, <b>fluently, at your normal pace</b>, and keep reading until the recording " +
+                   "stops (" + seconds + " s). Start when the red dot appears.<br><i>" + text + "</i>";
   const box = document.createElement("div");
   box.style = "font: 16px sans-serif; padding: 4px 4px 8px 4px";
   document.body.appendChild(info);
@@ -248,6 +249,10 @@ async function recordAudio(seconds) {
 }
 """
 
+
+READ_TEXT = ("Every morning I take the train to the university. I usually read the news, check my messages and think "
+             "about what I need to do that day. Today we are testing whether a computer can copy my voice from just a "
+             "few seconds of speech.")
 
 _ASK_JS = """
 async function askMicrophone() {
@@ -285,7 +290,7 @@ def record(path="my_voice.wav", seconds=10):
     from IPython.display import Javascript, display
     display(Javascript(_RECORD_JS))
     try:
-        data = base64.b64decode(output.eval_js(f"recordAudio({seconds})"))
+        data = base64.b64decode(output.eval_js(f"recordAudio({seconds}, {READ_TEXT!r})"))
     except Exception as e:
         if "NotAllowed" in str(e) or "Permission" in str(e):
             raise RuntimeError(
@@ -300,10 +305,11 @@ def record(path="my_voice.wav", seconds=10):
     return path
 
 
-def get_voice(path="my_voice.wav", mode="record", seconds=10, provided="ref_voice_long.wav"):
+def get_voice(path="my_voice.wav", mode="record", seconds=10, provided="ref_voice_long.wav", min_seconds=None):
     """The reference voice for the lab. mode: "record" (record now, Colab), "upload" (a file from your computer, Colab),
     "provided" (a voice of the CMU ARCTIC database) or "keep" (the file already recorded in this session).
-    Checks that the recording is not silent, plays it and returns it (24 kHz)."""
+    Your own recordings are trimmed (silence at the start and the end). Checks that the recording is not silent and,
+    with min_seconds, long enough; plays and shows it, and returns it (24 kHz)."""
     import shutil
     if mode == "record":
         record(path, seconds)
@@ -314,9 +320,18 @@ def get_voice(path="my_voice.wav", mode="record", seconds=10, provided="ref_voic
     elif not os.path.exists(path):
         raise FileNotFoundError(f'{path} does not exist yet: use MODE = "record", "upload" or "provided"')
     wav = load(path)
+    if mode in ("record", "upload"):                   # silence before you start and after you stop: not your voice
+        import librosa
+        wav, _ = librosa.effects.trim(wav, top_db=35)
+        save(path, wav)
     if np.sqrt(np.mean(wav ** 2)) < 0.003:
         raise ValueError("The recording is (almost) silent: check the microphone and run the cell again "
                          '(MODE = "record"), or use MODE = "upload" or "provided".')
+    if min_seconds is None and mode in ("record", "upload"):
+        min_seconds = seconds - 2                      # Part 1: 8 s of speech, Part 2: 10 s (7 s prompt + 3 s held out)
+    if min_seconds and len(wav) < min_seconds * SR:
+        raise ValueError(f"Only {len(wav) / SR:.1f} s of speech; this part needs at least {min_seconds} s. Record again, "
+                         "and keep reading until the recording stops.")
     print(f"{path}: {len(wav) / SR:.1f} s")
     play(wav)
     show(wav, title="your reference voice: waveform and mel spectrogram")
