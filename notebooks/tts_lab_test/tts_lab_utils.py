@@ -153,6 +153,37 @@ class Whisper:
 
 
 # ---- audio in and out ------------------------------------------------------------------------------------------------
+def logmel(wav, sr=SR):
+    "80-band log-mel spectrogram, 10 ms hop (about 100 frames per second), in dB (maximum 0)."
+    import librosa
+    m = librosa.feature.melspectrogram(y=np.asarray(wav, dtype=np.float32), sr=sr, n_fft=1024,
+                                       hop_length=sr // 100, n_mels=80)
+    return librosa.power_to_db(m, ref=np.max, top_db=80)
+
+
+def show(wav, sr=SR, title=None):
+    "Waveform on top, its mel spectrogram below, time-aligned (lecture: 'The intermediate representation')."
+    import matplotlib.pyplot as plt
+    wav = np.asarray(wav, dtype=np.float32)
+    t = np.arange(len(wav)) / sr
+    fig, (a1, a2) = plt.subplots(2, 1, figsize=(9, 3.6), sharex=True, gridspec_kw={"height_ratios": [1, 2]})
+    a1.plot(t, wav, lw=0.4, color="#0070C0"); a1.set_yticks([]); a1.set_title(title or "")
+    a2.imshow(logmel(wav, sr), origin="lower", aspect="auto", cmap="magma", extent=(0, len(wav) / sr, 0, 80))
+    a2.set_xlabel("time (s)"); a2.set_ylabel("mel band")
+    plt.tight_layout(); plt.show()
+
+
+def show_mels(wavs, sr=SR):
+    "Mel spectrograms of several waveforms, one above the other: {label: waveform}."
+    import matplotlib.pyplot as plt
+    fig, axs = plt.subplots(len(wavs), 1, figsize=(9, 1.6 * len(wavs)), sharex=True)
+    for ax, (label, w) in zip(np.atleast_1d(axs), wavs.items()):
+        ax.imshow(logmel(w, sr), origin="lower", aspect="auto", cmap="magma", extent=(0, len(w) / sr, 0, 80))
+        ax.set_ylabel("mel"); ax.set_title(label, fontsize=10, loc="left")
+    np.atleast_1d(axs)[-1].set_xlabel("time (s)")
+    plt.tight_layout(); plt.show()
+
+
 def load(path, sr=SR):
     "A recording as a float waveform at sample rate sr (mono)."
     import librosa
@@ -167,12 +198,22 @@ def save(path, wav, sr=SR):
 
 _RECORD_JS = """
 async function recordAudio(seconds) {
+  const box = document.createElement("div");
+  box.style = "font: 16px sans-serif; padding: 8px 4px";
+  document.body.appendChild(box);
+  box.textContent = "⏳ Waiting for microphone permission (allow it in the browser pop-up)…";
   const stream = await navigator.mediaDevices.getUserMedia({audio: true});
   const rec = new MediaRecorder(stream); const chunks = [];
   rec.ondataavailable = e => chunks.push(e.data);
-  rec.start(); await new Promise(r => setTimeout(r, seconds * 1000)); rec.stop();
+  rec.start();
+  for (let s = seconds; s > 0; s--) {
+    box.innerHTML = '<b style="color:#c00">● Recording</b>: speak now, ' + s + ' s left';
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  rec.stop();
   await new Promise(r => rec.onstop = r);
   stream.getTracks().forEach(t => t.stop());
+  box.textContent = "✔ Recording finished";
   const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
   let s = ""; for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
   return btoa(s);
@@ -186,7 +227,8 @@ def record(path="my_voice.wav", seconds=10):
     from google.colab import output
     from IPython.display import Javascript, display
     display(Javascript(_RECORD_JS))
-    print(f"Recording {seconds} s: speak now (read any text aloud, in a normal voice)...")
+    print(f"Allow the microphone if the browser asks. Start speaking when the red dot appears ({seconds} s; read any text "
+          "aloud, in a normal voice).")
     try:
         data = base64.b64decode(output.eval_js(f"recordAudio({seconds})"))
     except Exception as e:
@@ -201,6 +243,29 @@ def record(path="my_voice.wav", seconds=10):
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", "_rec.webm", "-ac", "1", "-ar", str(SR), path], check=True)
     print("saved", path)
     return path
+
+
+def get_voice(path="my_voice.wav", mode="record", seconds=10, provided="ref_voice_long.wav"):
+    """The reference voice for the lab. mode: "record" (record now, Colab), "upload" (a file from your computer, Colab),
+    "provided" (a voice of the CMU ARCTIC database) or "keep" (the file already recorded in this session).
+    Checks that the recording is not silent, plays it and returns it (24 kHz)."""
+    import shutil
+    if mode == "record":
+        record(path, seconds)
+    elif mode == "upload":
+        upload(path)
+    elif mode == "provided":
+        shutil.copy(download(provided), path)
+    elif not os.path.exists(path):
+        raise FileNotFoundError(f'{path} does not exist yet: use MODE = "record", "upload" or "provided"')
+    wav = load(path)
+    if np.sqrt(np.mean(wav ** 2)) < 0.003:
+        raise ValueError("The recording is (almost) silent: check the microphone and run the cell again "
+                         '(MODE = "record"), or use MODE = "upload" or "provided".')
+    print(f"{path}: {len(wav) / SR:.1f} s")
+    play(wav)
+    show(wav, title="your reference voice: waveform and mel spectrogram")
+    return wav
 
 
 def upload(path="my_voice.wav"):
