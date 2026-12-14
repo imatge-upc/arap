@@ -265,11 +265,29 @@ async function askMicrophone() {
 """
 
 
+KAGGLE = "KAGGLE_KERNEL_RUN_TYPE" in os.environ
+_upload_box = [None]
+
+
+def prepare_voice(mode):
+    """The cell before get_voice. "record" (Colab): ask for the microphone. "upload" outside Colab (Kaggle): show an
+    upload button; choose the file, then run the next cell. Other modes: nothing to do."""
+    if mode == "record":
+        return ask_microphone()
+    if mode == "upload" and "google.colab" not in sys.modules:
+        import ipywidgets as widgets
+        from IPython.display import display
+        _upload_box[0] = widgets.FileUpload(accept="audio/*", multiple=False, description="Choose a file")
+        display(_upload_box[0])
+        print("Choose your recording (wav, mp3, m4a...), wait until the button shows (1), then run the next cell.")
+
+
 def ask_microphone():
     """Ask the browser for the microphone, before recording. In Colab, a permission granted in a pop-up only takes effect
     for cells run AFTER accepting it: run this cell, accept, then run the next cell (which records)."""
     if "google.colab" not in sys.modules:
-        print("Not in Colab: no microphone here (use MODE = \"upload\" or \"provided\").")
+        print("Not in Colab: recording works only in Colab. Record on your computer or phone and use MODE = \"upload\", "
+              "or use MODE = \"provided\".")
         return False
     from google.colab import output
     from IPython.display import Javascript, display
@@ -339,11 +357,25 @@ def get_voice(path="my_voice.wav", mode="record", seconds=10, provided="ref_voic
 
 
 def upload(path="my_voice.wav"):
-    "Upload a recording (wav, mp3, m4a...) from your computer (Colab only); it is converted to wav."
-    import subprocess
-    from google.colab import files
-    name = next(iter(files.upload()))
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", name, "-ac", "1", "-ar", str(SR), path], check=True)
+    """Upload a recording (wav, mp3, m4a...) from your computer; it is converted to wav. Colab: a file dialog. Elsewhere
+    (Kaggle): the file chosen with the button of prepare_voice("upload"), in the previous cell."""
+    import shutil, subprocess
+    if "google.colab" in sys.modules:
+        from google.colab import files
+        name = next(iter(files.upload()))
+    else:
+        box = _upload_box[0]
+        value = box.value if box is not None else ()
+        if not value:
+            raise RuntimeError("No file chosen: run the previous cell, choose your recording with its button, then run "
+                               "this cell.")
+        item = value[0] if isinstance(value, (tuple, list)) else next(iter(value.values()))   # ipywidgets 8 / 7
+        name = "_upload_" + (item["name"] if "name" in item else item["metadata"]["name"])
+        open(name, "wb").write(bytes(item["content"]))
+    if shutil.which("ffmpeg"):
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", name, "-ac", "1", "-ar", str(SR), path], check=True)
+    else:
+        save(path, load(name))
     return path
 
 
