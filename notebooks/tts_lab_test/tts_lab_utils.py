@@ -155,7 +155,9 @@ class XTTSPolicy:
 
     @torch.no_grad()
     def reset(self):
-        "Back to the pre-trained model (undo the training)."
+        "Back to the pre-trained model (undo the training; nothing to do if it was never trained)."
+        if self.initial is None:
+            return
         for p, p0 in zip(self.params, self.initial):
             p.copy_(p0)
 
@@ -311,7 +313,7 @@ def ask_microphone():
     for cells run AFTER accepting it: run this cell, accept, then run the next cell (which records)."""
     if "google.colab" not in sys.modules:
         print("Not in Colab: recording works only in Colab. Record on your computer or phone and use MODE = \"upload\", "
-              "or use MODE = \"provided\".")
+              "or use MODE = \"example\".")
         return False
     from google.colab import output
     from IPython.display import Javascript, display
@@ -339,7 +341,7 @@ def record(path="my_voice.wav", seconds=10):
                 "The browser did not get access to the microphone. Allow it and run the cell again:\n"
                 "  - Chrome: icon at the left of the address bar → Site settings → Microphone: Allow, then reload;\n"
                 "  - macOS: System Settings → Privacy & Security → Microphone → enable your browser.\n"
-                'Or set MODE = "upload" (a recording from your computer) or MODE = "provided".') from None
+                'Or set MODE = "upload" (a recording from your computer) or MODE = "example".') from None
         raise
     open("_rec.webm", "wb").write(data)
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", "_rec.webm", "-ac", "1", "-ar", str(SR), path], check=True)
@@ -347,9 +349,10 @@ def record(path="my_voice.wav", seconds=10):
     return path
 
 
-def get_voice(path="my_voice.wav", mode="record", seconds=10, provided="ref_voice_long.wav", min_seconds=None):
-    """The reference voice for the lab. mode: "record" (record now, Colab), "upload" (a file from your computer, Colab),
-    "provided" (a voice of the CMU ARCTIC database) or "keep" (the file already recorded in this session).
+def get_voice(path="my_voice.wav", mode="record", seconds=12, example="ref_voice_long.wav", min_seconds=None):
+    """The reference voice for the lab. mode: "record" (record now, Colab only), "upload" (a file from your computer),
+    "example" (a recording of a speaker of the CMU ARCTIC database) or "keep" (the file already recorded in this
+    session).
     Your own recordings are trimmed (silence at the start and the end). Checks that the recording is not silent and,
     with min_seconds, long enough; plays and shows it, and returns it (24 kHz)."""
     import shutil
@@ -357,10 +360,11 @@ def get_voice(path="my_voice.wav", mode="record", seconds=10, provided="ref_voic
         record(path, seconds)
     elif mode == "upload":
         upload(path)
-    elif mode == "provided":
-        shutil.copy(download(provided), path)
+    elif mode in ("example", "provided"):
+        shutil.copy(download(example), path)
     elif not os.path.exists(path):
-        raise FileNotFoundError(f'{path} does not exist yet: use MODE = "record", "upload" or "provided"')
+        raise FileNotFoundError(f'{path} does not exist (a new session?): use MODE = "record", "upload" (for example the '
+                                f'copy you downloaded) or "example"')
     wav = load(path)
     if mode in ("record", "upload"):                   # silence before you start and after you stop: not your voice
         import librosa
@@ -368,7 +372,7 @@ def get_voice(path="my_voice.wav", mode="record", seconds=10, provided="ref_voic
         save(path, wav)
     if np.sqrt(np.mean(wav ** 2)) < 0.003:
         raise ValueError("The recording is (almost) silent: check the microphone and run the cell again "
-                         '(MODE = "record"), or use MODE = "upload" or "provided".')
+                         '(MODE = "record"), or use MODE = "upload" or "example".')
     if min_seconds is None and mode in ("record", "upload"):
         min_seconds = seconds - 2                      # Part 1: 8 s of speech, Part 2: 10 s (7 s prompt + 3 s held out)
     if min_seconds and len(wav) < min_seconds * SR:
@@ -401,6 +405,20 @@ def upload(path="my_voice.wav"):
     else:
         save(path, load(name))
     return path
+
+
+def save_to_computer(path="my_voice.wav"):
+    """Download a file of the session to your computer: the session's files are deleted when the runtime ends. Next
+    time, upload it again with MODE = "upload"."""
+    if "google.colab" in sys.modules:
+        from google.colab import files
+        files.download(path)
+    elif KAGGLE:
+        from IPython.display import FileLink, display
+        print(f"Kaggle: {path} is in the Output panel (right side, /kaggle/working), or use this link:")
+        display(FileLink(path))
+    else:
+        print(f"{path} is in the folder of this notebook:", os.path.abspath(path))
 
 
 # ---- codec tokens: Mimi ----------------------------------------------------------------------------------------------
