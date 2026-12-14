@@ -50,8 +50,11 @@ class XTTSPolicy:
         self.device = device
         self.model = TTS("tts_models/multilingual/multi-dataset/xtts_v2").to(device).synthesizer.tts_model
         self.gpt = self.model.gpt
+        # The voice, computed once from a reference recording (see set_voice):
+        #   voice_latents: 32 vectors of 1,024 numbers from the first 6 s, the prefix the GPT reads before the text;
+        #   speaker_embedding: 512 numbers from the whole recording, given to the decoder (HiFi-GAN) only.
         with torch.no_grad():
-            self.cond, self.speaker = self.model.get_conditioning_latents(audio_path=[reference_wav])
+            self.voice_latents, self.speaker_embedding = self.model.get_conditioning_latents(audio_path=[reference_wav])
         self.initial = None
 
     def text_ids(self, text):
@@ -62,7 +65,7 @@ class XTTSPolicy:
     def sample(self, text, n, temperature=1.0):
         """n sequences of audio tokens sampled from the current policy (plain sampling: no top-k, no top-p, no repetition
         penalty, so that the samples really come from p_θ). Returns a list of 1-D tensors (without the stop token)."""
-        out = self.gpt.generate(self.cond, self.text_ids(text), num_return_sequences=n, do_sample=True,
+        out = self.gpt.generate(self.voice_latents, self.text_ids(text), num_return_sequences=n, do_sample=True,
                                 temperature=temperature, top_k=0, top_p=1.0, repetition_penalty=1.0,
                                 output_attentions=False)
         stop, seqs = self.gpt.stop_audio_token, []
@@ -71,34 +74,55 @@ class XTTSPolicy:
         return seqs
 
     def logprob(self, text, tokens):
-        """log p_θ(tokens, stop | text, voice): one forward pass of the GPT on the whole sequence ("teacher forcing"),
-        along the same path that generation uses. Differentiable with respect to the trainable parameters."""
-        g = self.gpt
-        t = F.pad(F.pad(self.text_ids(text), (0, 1), value=g.stop_text_token), (1, 0), value=g.start_text_token)
-        prefix = torch.cat([self.cond, g.text_embedding(t) + g.text_pos_embedding(t)], dim=1)   # voice + text
-        inp = torch.cat([torch.tensor([g.start_audio_token], device=self.device), tokens])[None]
-        target = torch.cat([tokens, torch.tensor([g.stop_audio_token], device=self.device)])[None]
-        emb = g.mel_embedding(inp) + g.mel_pos_embedding(inp)
-        h = g.gpt(inputs_embeds=torch.cat([prefix, emb], dim=1), return_dict=True).last_hidden_state
-        logits = g.mel_head(g.final_norm(h[:, prefix.shape[1]:])).float()
-        return F.log_softmax(logits, dim=-1).gather(-1, target[..., None]).sum()
+        """log p_θ(tokens, stop | text, voice): the log-probability of a whole sequence of audio tokens, in one forward
+        pass of the GPT ("teacher forcing": at every position the model reads the true previous tokens, as in training),
+        along the same path that generation uses. Differentiable with respect to the trainable parameters.
+        (In XTTS's code, "mel" means the audio tokens: they are the codes of a VQ-VAE trained on mel spectrograms.)"""
+        gpt = self.gpt
+
+        # 1. The prefix: the voice (32 vectors, see __init__), then the text between its start and stop tokens.
+        text_tokens = self.text_ids(text)                                                    # [1, n_text]
+        text_tokens = F.pad(text_tokens, (1, 0), value=gpt.start_text_token)                 # START_TEXT, text
+        text_tokens = F.pad(text_tokens, (0, 1), value=gpt.stop_text_token)                  # START_TEXT, text, STOP_TEXT
+        text_vectors = gpt.text_embedding(text_tokens) + gpt.text_pos_embedding(text_tokens)
+        prefix = torch.cat([self.voice_latents, text_vectors], dim=1)                        # [1, 32 + n_text + 2, 1024]
+
+        # 2. The audio tokens, shifted by one: the model reads START_AUDIO, s_1, ..., s_T
+        #    and must predict                                     s_1, ..., s_T, STOP_AUDIO
+        start = torch.tensor([gpt.start_audio_token], device=self.device)
+        stop = torch.tensor([gpt.stop_audio_token], device=self.device)
+        audio_input = torch.cat([start, tokens])[None]                                       # [1, T + 1]
+        audio_target = torch.cat([tokens, stop])[None]                                       # [1, T + 1]
+        audio_vectors = gpt.mel_embedding(audio_input) + gpt.mel_pos_embedding(audio_input)  # [1, T + 1, 1024]
+
+        # 3. One forward pass of the transformer on prefix + audio; keep the outputs at the audio positions
+        all_vectors = torch.cat([prefix, audio_vectors], dim=1)
+        hidden = gpt.gpt(inputs_embeds=all_vectors, return_dict=True).last_hidden_state
+        hidden_audio = hidden[:, prefix.shape[1]:]                                           # [1, T + 1, 1024]
+        logits = gpt.mel_head(gpt.final_norm(hidden_audio)).float()   # [1, T + 1, 1026]: 1,024 codes + start + stop
+
+        # 4. log π(A_t | S_t): the log-probability of each target token, summed over the sequence
+        log_probs = F.log_softmax(logits, dim=-1)                                            # [1, T + 1, 1026]
+        log_probs_target = log_probs.gather(-1, audio_target[..., None])                     # [1, T + 1, 1]
+        return log_probs_target.sum()
 
     @torch.no_grad()
     def set_voice(self, wav_path):
         "Clone another voice: recompute the speaker conditioning from a reference recording."
-        self.cond, self.speaker = self.model.get_conditioning_latents(audio_path=[wav_path])
+        self.voice_latents, self.speaker_embedding = self.model.get_conditioning_latents(audio_path=[wav_path])
 
     @torch.no_grad()
     def say(self, text, language="en", temperature=0.75, top_k=50, top_p=0.85, repetition_penalty=5.0):
         """Synthesise text with XTTS's usual sampling options (its defaults shown). Returns the waveform (24 kHz)."""
-        out = self.model.inference(text, language, self.cond, self.speaker, temperature=temperature, top_k=top_k,
-                                   top_p=top_p, repetition_penalty=repetition_penalty)
+        out = self.model.inference(text, language, self.voice_latents, self.speaker_embedding,
+                                   temperature=temperature, top_k=top_k, top_p=top_p,
+                                   repetition_penalty=repetition_penalty)
         return np.asarray(out["wav"], dtype=np.float32)
 
     @torch.no_grad()
     def generator_logprob(self, text):
         """One sample and its log-probability as the generator itself computed it while sampling (for checking)."""
-        out = self.gpt.generate(self.cond, self.text_ids(text), do_sample=True, temperature=1.0, top_k=0, top_p=1.0,
+        out = self.gpt.generate(self.voice_latents, self.text_ids(text), do_sample=True, temperature=1.0, top_k=0, top_p=1.0,
                                 repetition_penalty=1.0, output_scores=True, return_dict_in_generate=True)
         seq, scores = out[0][0], out[1].scores
         chosen = seq[-len(scores):]
@@ -113,8 +137,8 @@ class XTTSPolicy:
         codes = tokens[None]
         latents = self.gpt(ids, torch.tensor([ids.shape[-1]], device=self.device), codes,
                            torch.tensor([codes.shape[-1] * self.gpt.code_stride_len], device=self.device),
-                           cond_latents=self.cond, return_attentions=False, return_latent=True)
-        return self.model.hifigan_decoder(latents, g=self.speaker).cpu().squeeze().numpy()
+                           cond_latents=self.voice_latents, return_attentions=False, return_latent=True)
+        return self.model.hifigan_decoder(latents, g=self.speaker_embedding).cpu().squeeze().numpy()
 
     def trainable(self, last_blocks=4):
         """Freeze the GPT except its last blocks, final norm and output head; return those parameters. Keeps a copy of
