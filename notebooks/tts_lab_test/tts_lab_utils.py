@@ -240,7 +240,7 @@ async function recordAudio(seconds, text) {
   const info = document.createElement("div");
   info.style = "font: 15px sans-serif; padding: 6px 4px 0 4px; max-width: 46em";
   info.innerHTML = "Read this text aloud, <b>fluently, at your normal pace</b>, and keep reading until the recording " +
-                   "stops (" + seconds + " s). Start when the red dot appears.<br><i>" + text + "</i>";
+                   "stops (" + seconds + " s). Start <b>as soon as</b> the red dot appears, with nothing before it.<br><i>" + text + "</i>";
   const box = document.createElement("div");
   box.style = "font: 16px sans-serif; padding: 4px 4px 8px 4px";
   document.body.appendChild(info);
@@ -257,6 +257,11 @@ async function recordAudio(seconds, text) {
       box.textContent = "⏳ Allow the microphone (Colab and/or browser pop-up)… " + (59 - i) + " s";
       await new Promise(r => setTimeout(r, 1000));
     }
+  }
+  // the microphone is open: a short countdown, so that the recording starts when the student is ready to read
+  for (let c = 3; c > 0; c--) {
+    box.innerHTML = "<b>Get ready</b>: the recording starts in " + c + " s (read the text above as soon as it does)";
+    await new Promise(r => setTimeout(r, 1000));
   }
   const rec = new MediaRecorder(stream); const chunks = [];
   rec.ondataavailable = e => chunks.push(e.data);
@@ -276,6 +281,7 @@ async function recordAudio(seconds, text) {
 """
 
 
+# the text to read; the same text is shown in section 0.1 of the notebook (part0_setup.py)
 READ_TEXT = ("Every morning I take the train to the university. I usually read the news, check my messages and think "
              "about what I need to do that day. Today we are testing whether a computer can copy my voice from just a "
              "few seconds of speech.")
@@ -374,7 +380,7 @@ def get_voice(path="my_voice.wav", mode="record", seconds=12, example="ref_voice
         raise ValueError("The recording is (almost) silent: check the microphone and run the cell again "
                          '(MODE = "record"), or use MODE = "upload" or "example".')
     if min_seconds is None and mode in ("record", "upload"):
-        min_seconds = seconds - 2                      # Part 1: 8 s of speech, Part 2: 10 s (7 s prompt + 3 s held out)
+        min_seconds = 9                                # Part 2: a prompt of up to 6 s + 3 s held out
     if min_seconds and len(wav) < min_seconds * SR:
         raise ValueError(f"Only {len(wav) / SR:.1f} s of speech; this part needs at least {min_seconds} s. Record again, "
                          "and keep reading until the recording stops.")
