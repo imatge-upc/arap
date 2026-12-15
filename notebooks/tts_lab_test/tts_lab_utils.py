@@ -259,8 +259,9 @@ async function recordAudio(seconds, text) {
     }
   }
   // the microphone is open: a short countdown, so that the recording starts when the student is ready to read
-  for (let c = 3; c > 0; c--) {
-    box.innerHTML = "<b>Get ready</b>: the recording starts in " + c + " s (read the text above as soon as it does)";
+  for (let c = 5; c > 0; c--) {
+    box.innerHTML = '<b style="color:#c00">Get ready</b>: the recording starts in <b style="color:#c00">' + c +
+                    ' s</b> (read the text above as soon as it does)';
     await new Promise(r => setTimeout(r, 1000));
   }
   const rec = new MediaRecorder(stream); const chunks = [];
