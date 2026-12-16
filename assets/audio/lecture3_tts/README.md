@@ -11,6 +11,7 @@ recorded or cloned. Generated in December 2026 for teaching.
 |---|---|---|
 | `reference_15s.wav` | TTS in 2026; Semantic tokens; Acoustic tokens | Qwen3-TTS VoiceDesign (1.7B), from the description "A woman in her thirties with a warm, clear voice and a neutral English accent, speaking at a natural pace." |
 | `s1_hook_clone_prompt.wav` | TTS in 2026 | the first 5 s of `reference_15s.wav` |
+| `s1_hook_clone_output.wav` | TTS in 2026 | F5-TTS (Y. Chen et al.; weights CC BY-NC 4.0), cloned from the 5 s reference |
 | `s1_hook_instruction.wav` | TTS in 2026 | Fish Audio (s3-pro), cloned from the 5 s reference |
 | `s1_hook_multilingual.wav` | TTS in 2026 | Fish Audio (s2-pro), cloned from the 5 s reference; English, Spanish, Catalan |
 | `s1_onetomany_a_1.wav`, `_a_2.wav` | One-to-many problem 1/3 | Fish Audio (s3-pro), cloned from the 5 s reference |
