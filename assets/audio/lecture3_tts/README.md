@@ -25,6 +25,7 @@ recorded or cloned. Generated in December 2026 for teaching.
 | `s5_qwen_voicedesign.wav` | Start from a text LLM | Qwen3-TTS VoiceDesign (1.7B), voice designed from a text description |
 | `s6_dpo_win.wav`, `s6_dpo_lose.wav` | Route 1: preference pairs, DPO - Example | Pocket TTS (Kyutai; CC BY 4.0), two samples of the same text ranked by ASR word errors |
 | `s6_dpo_win_zoom.wav`, `s6_dpo_lose_zoom.wav` | the same slide | a 2-second excerpt of each sample |
+| `s6_before_rl.wav`, `s6_after_rl.wav` | Continuous outputs: where is log p? | Pocket TTS (Kyutai; CC BY 4.0), the public checkpoints `english_2026-10` (before) and `english_2026-10_wer_rl` (after RL with a word-error reward), stock voice "alba", the same text as the DPO example; one chosen pair, an illustration rather than a measurement |
 
 Systems: Qwen3-TTS (Qwen Team), Fish Audio (fish.audio), ElevenLabs (elevenlabs.io), SpeechTokenizer (X. Zhang et al.),
 EnCodec (A. Défossez et al.), CosyVoice 2 (Z. Du et al.), F5-TTS (Y. Chen et al.), Pocket TTS (Kyutai).
